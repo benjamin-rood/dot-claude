@@ -1,0 +1,14 @@
+# Desktop notification for each load guard alert (~/.claude/CLAUDE.md, "Check the load before heavy work"); see
+# ~/.claude/hooks/loadalarm-notify.py. It only reads ~/.local/state/loadguard/signals.jsonl and never counts as the
+# coordinator's `loadalarm.py watch`, so the guard's own escalation is unchanged.
+# Linux only. Installed with: systemctl --user enable --now ~/.claude/systemd/loadalarm-notify.service
+[Unit]
+Description=Desktop notification for each load guard alert
+
+[Service]
+ExecStart=/usr/bin/python3 -I %h/.claude/hooks/loadalarm-notify.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,12 @@
+# The disk floor's watchdog (~/.claude/CLAUDE.md, "Never fill the disk"); see ~/.claude/hooks/disk-watchdog.py.
+# Linux only. Installed with: systemctl --user enable --now ~/.claude/systemd/disk-watchdog.service
+[Unit]
+Description=Pause Claude Code-started writers while / or /tmp is below its disk floor
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.claude/hooks/disk-watchdog.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

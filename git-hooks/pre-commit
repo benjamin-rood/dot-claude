@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Pre-commit: refuse a commit whose staged changes contain a secret (gitleaks, secret redacted in the report).
+# Opt-in per repository (a repository you choose): ln -s ~/.claude/git-hooks/pre-commit <repo>/.git/hooks/pre-commit
+# (worktrees share it). A false positive is bypassed for one commit with `git commit --no-verify`; one that
+# recurs is a shape to allow in the repository's configuration (see secret-scan), not a reason to drop the hook.
+# Fails closed: a missing gitleaks stops the commit, since a hook that silently passes is worse than none.
+exec "$HOME/.claude/bin/secret-scan" "$(git rev-parse --show-toplevel)" --staged

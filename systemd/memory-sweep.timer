@@ -1,0 +1,12 @@
+# Daily start of memory-sweep.service. Installed with:
+#   systemctl --user enable --now ~/.claude/systemd/memory-sweep.timer
+[Unit]
+Description=Daily sweep of Claude Code memory files against the memory rule
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

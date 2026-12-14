@@ -1,0 +1,14 @@
+# Judge every memory file against "Memory records the work, not the person" (~/.claude/CLAUDE.md);
+# see ~/.claude/hooks/memory-sweep.py. Started daily by memory-sweep.timer. Linux only.
+# Installed with: systemctl --user enable --now ~/.claude/systemd/memory-sweep.timer
+[Unit]
+Description=Sweep Claude Code memory files for records of the user rather than the work
+
+[Service]
+Type=oneshot
+Nice=10
+TasksMax=4000
+MemoryMax=6G
+# Put the directory that holds your `claude` binary on this PATH if it is not one of these.
+Environment=PATH=/usr/bin:/usr/local/bin:%h/.local/bin
+ExecStart=/usr/bin/python3 -I %h/.claude/hooks/memory-sweep.py

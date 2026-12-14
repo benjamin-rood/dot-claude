@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Report the machine's memory and load before heavy work (~/.claude/CLAUDE.md, "Check the load before heavy work").
+
+Prints the verdict against the limits in hooks/loadstate.py, then memory, swap, the RAM the compressed
+swap holds, the memory and CPU pressure, the GPUs, the CPU load and the programs using the most memory.
+`--brief` prints the verdict and the key numbers on one line; `--json` prints the measured values as a
+map. Exit status 0 when no limit is passed and 1 when one is, the condition under which the
+memory-floor hook holds a call, so a script can write `load-check --brief && nice -n 10 make`; 2 for a
+flag it does not know or an error of its own, so a crash is never mistaken for a limit. macOS gets a
+shorter report from `measure_darwin` (untested).
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hooks"))
+import loadstate  # noqa: E402
+from loadstate import GIB, gib  # noqa: E402
+
+FLAGS = {"--brief", "--json"}
+
+
+def f1(x, unit=""):
+    return "unavailable" if x is None else f"{x:.1f}{unit}"
+
+
+def avg10(pressure):
+    return ((pressure or {}).get("some") or {}).get("avg10")
+
+
+def pressure_line(pressure):
+    if not pressure:
+        return "unavailable (kernel without PSI)"
+    return "  |  ".join(f"{kind} {v['avg10']:.2f}% (10 s)  {v['avg60']:.2f}% (60 s)  {v['avg300']:.2f}% (300 s)"
+                        for kind, v in pressure.items())
+
+
+def verdict(state, over):
+    lim = loadstate.LIMITS
+    if over:
+        return "BELOW A LIMIT: " + "; ".join(over)
+    ceiling = lim["load5_backstop_per_thread"] * state["threads"] if state["threads"] else None
+    cpu60 = ((state.get("cpu_pressure") or {}).get("some") or {}).get("avg60")
+    return (f"OK, no limit passed: memory available {gib(state['mem_available'])} (floor "
+            f"{gib(lim['mem_available_floor'])}), memory pressure {f1(avg10(state['mem_pressure']), '%')} "
+            f"(limit {lim['mem_pressure_some_avg10']:.0f}% while under {gib(lim['mem_pressure_judged_below_available'])} available), "
+            f"CPU pressure {f1(cpu60, '%')} over 60 s (limit {lim['cpu_pressure_some_avg60']:.0f}%), "
+            f"5-minute load {f1(state['load5'])} (backstop {f1(ceiling)}); a reading shown as unavailable was not judged")
+
+
+def brief(state, over):
+    swap = state["swap_total"] - state["swap_free"]
+    return (f"{'OVER' if over else 'OK'} | " + (("; ".join(over) + " | ") if over else "")
+            + f"avail {gib(state['mem_available'])} of {gib(state['mem_total'])}, "
+            f"mem-pressure {f1(avg10(state['mem_pressure']), '%')}, swap {gib(swap)}, "
+            f"cpu-pressure {f1((((state.get('cpu_pressure') or {}).get('some') or {}).get('avg60')), '%')} (60 s), "
+            f"load5 {f1(state['load5'])} on {state['threads'] or 'unknown'} threads")
+
+
+def report(state, over, top):
+    zram = state["zram"]
+    lines = [verdict(state, over), "",
+             f"memory: {gib(state['mem_total'])} total, {gib(state['mem_available'])} available; swap "
+             f"{gib(state['swap_total'] - state['swap_free'])} used of {gib(state['swap_total'])}",
+             "compressed swap (zram): " + (
+                 f"holds {gib(zram['stored'])} in {gib(zram['resident'])} of RAM"
+                 # under 1 GiB stored the device's fixed overhead dominates and the ratio says nothing
+                 + (f" (compression {zram['stored'] / zram['resident']:.1f}:1)"
+                    if zram["stored"] >= GIB and zram["resident"] > 0 else "")
+                 if zram else "none"),
+             f"memory pressure: {pressure_line(state['mem_pressure'])}",
+             f"cpu: {state['threads'] or 'unknown'} threads; load {f1(state['load1'])} / {f1(state['load5'])} / "
+             f"{f1(state['load15'])} (1, 5, 15 min); pressure {pressure_line(state['cpu_pressure'])} "
+             f"(the 60 s figure is judged against its limit)"]
+    for i, g in enumerate(state["gpus"]):
+        role = ", compute GPU, largest VRAM" if i == 0 and len(state["gpus"]) > 1 else ""
+        lines.append(f"gpu {g['card']} (device {g['device']}{role}): VRAM {gib(g['vram_used'])} used of "
+                     f"{gib(g['vram_total'])}, {gib(g['vram_total'] - g['vram_used'])} free; "
+                     f"system RAM mapped by the GPU (GTT) {gib(g['gtt_used'])} of {gib(g['gtt_total'])}")
+    lines += ["", "largest memory users (resident = anonymous + shared memory; swapped = pushed out to swap; "
+                  "summed by program name):"]
+    lines += [f"  {u['name']:<18}{u['procs']:>4} process{'es' if u['procs'] != 1 else '  '}  "
+              f"{gib(u['resident']):>9} resident  {gib(u['swapped']):>9} swapped" for u in top]
+    return "\n".join(lines)
+
+
+def main(argv=None, measure=loadstate.measure, top_processes=loadstate.top_processes):
+    argv = sys.argv[1:] if argv is None else argv
+    if set(argv) - FLAGS:
+        print(f"load-check: unknown argument(s) {sorted(set(argv) - FLAGS)}; usage: load-check [--brief | --json]",
+              file=sys.stderr)
+        return 2
+    try:
+        state = measure()
+        if state is None:
+            print(json.dumps(loadstate.measure_darwin(), indent=1) if sys.platform == "darwin"
+                  else "load-check: no measurement for this platform")
+            return 0
+        over = loadstate.breaches(state)
+        if "--json" in argv:
+            print(json.dumps({**state, "breaches": over, "top_processes": top_processes()}, indent=1))
+        elif "--brief" in argv:
+            print(brief(state, over))
+        else:
+            print(report(state, over, top_processes()))
+        return 1 if over else 0
+    except Exception as e:
+        print(f"load-check: error: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
